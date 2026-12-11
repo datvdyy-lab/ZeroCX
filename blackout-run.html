@@ -32,6 +32,9 @@ const ROWS = 10;
 const GAP = 210;
 const ROAD = 86;
 const WORLD = (COLS - 1) * GAP;
+const MAP_PAD = 280;
+const MAP_MIN = -MAP_PAD;
+const MAP_SPAN = WORLD + MAP_PAD * 2;
 const HIDE = { c: 0, r: ROWS - 1 };
 const AIR = { c: COLS - 1, r: 0 };
 const BUST_TIME = 2.5;
@@ -94,6 +97,12 @@ const car = {
 let route = [{ c: HIDE.c, r: HIDE.r }];
 let buildings = [];
 let borderWalls = [];
+let nodes = [];
+let edges = [];
+let tracks = [];
+let parks = [];
+const edgeSet = new Set();
+let city = { minX: 0, minY: 0, maxX: WORLD, maxY: WORLD };
 let roadblocks = [];
 let spikes = [];
 let cops = [];
@@ -170,7 +179,7 @@ function routeComplete() {
   for (let i = 1; i < route.length; i++) {
     const a = route[i - 1];
     const b = route[i];
-    if (Math.abs(a.c - b.c) + Math.abs(a.r - b.r) !== 1) return false;
+    if (!hasEdge(a.c, a.r, b.c, b.r)) return false;
   }
   const last = route[route.length - 1];
   return last.c === AIR.c && last.r === AIR.r;
@@ -194,17 +203,32 @@ function extendRoute(c, r) {
   const last = route[route.length - 1];
   const dc = c - last.c;
   const dr = r - last.r;
-  if ((dc !== 0 && dr !== 0) || (dc === 0 && dr === 0)) return false;
+  if (dc === 0 && dr === 0) return false;
+  if (dc !== 0 && dr !== 0) {
+    if (Math.abs(dc) !== 1 || Math.abs(dr) !== 1) return false;
+    if (!hasEdge(last.c, last.r, c, r)) return false;
+    if (route.some((p) => p.c === c && p.r === r)) return false;
+    route.push({ c, r });
+    routeDirty = true;
+    parkAtHideout();
+    return true;
+  }
   const steps = Math.abs(dc) + Math.abs(dr);
   const sc = Math.sign(dc);
   const sr = Math.sign(dr);
   const add = [];
+  let pc = last.c;
+  let pr = last.r;
   for (let i = 1; i <= steps; i++) {
     const nc = last.c + sc * i;
     const nr = last.r + sr * i;
     if (route.some((p) => p.c === nc && p.r === nr)) return false;
+    if (!hasEdge(pc, pr, nc, nr)) break;
     add.push({ c: nc, r: nr });
+    pc = nc;
+    pr = nr;
   }
+  if (!add.length) return false;
   for (const p of add) route.push(p);
   routeDirty = true;
   parkAtHideout();
@@ -212,50 +236,307 @@ function extendRoute(c, r) {
 }
 
 function parkAtHideout() {
-  if (mode !== "planning") return;
-  car.x = HIDE.c * GAP;
-  car.y = HIDE.r * GAP;
+  if (mode !== "planning" || !nodes.length) return;
+  const h = at(HIDE.c, HIDE.r);
+  car.x = h.x;
+  car.y = h.y;
   car.vx = 0;
   car.vy = 0;
   car.forward = 0;
   if (route.length > 1) {
-    const a = route[0];
-    const b = route[1];
-    car.heading = Math.atan2(b.r - a.r, b.c - a.c);
+    const b = at(route[1].c, route[1].r);
+    car.heading = Math.atan2(b.y - h.y, b.x - h.x);
   } else {
     car.heading = -Math.PI / 2;
   }
 }
 
+function at(c, r) {
+  return nodes[r * COLS + c];
+}
+
+function ekey(c, r, c2, r2) {
+  if (c > c2 || (c === c2 && r > r2)) return ekey(c2, r2, c, r);
+  return c + "," + r + ">" + c2 + "," + r2;
+}
+
+function hasEdge(c, r, c2, r2) {
+  return edgeSet.has(ekey(c, r, c2, r2));
+}
+
+function hashStr(s) {
+  let h = 2166136261;
+  for (let i = 0; i < s.length; i++) h = Math.imul(h ^ s.charCodeAt(i), 16777619);
+  return h >>> 0;
+}
+
+function addEdge(c, r, c2, r2, kind) {
+  const key = ekey(c, r, c2, r2);
+  if (edgeSet.has(key)) return;
+  let aC = c;
+  let aR = r;
+  let bC = c2;
+  let bR = r2;
+  if (c > c2 || (c === c2 && r > r2)) {
+    aC = c2;
+    aR = r2;
+    bC = c;
+    bR = r;
+  }
+  const sway = ((hashStr(key) % 1000) / 999 - 0.5) * (kind === "highway" ? 16 : 28);
+  edges.push({ key, c: aC, r: aR, c2: bC, r2: bR, kind, bend: sway });
+  edgeSet.add(key);
+}
+
+function removeEdge(key) {
+  const e = edges.find((item) => item.key === key);
+  if (!e) return;
+  tracks.push(e);
+  edgeSet.delete(key);
+  edges = edges.filter((item) => item.key !== key);
+}
+
+function degree(c, r) {
+  let n = 0;
+  for (const e of edges) {
+    if ((e.c === c && e.r === r) || (e.c2 === c && e.r2 === r)) n++;
+  }
+  return n;
+}
+
+function linksOf(c, r) {
+  const out = [];
+  for (const e of edges) {
+    if (e.c === c && e.r === r) out.push({ c: e.c2, r: e.r2, kind: e.kind });
+    else if (e.c2 === c && e.r2 === r) out.push({ c: e.c, r: e.r, kind: e.kind });
+  }
+  return out;
+}
+
+function reachesAirport() {
+  const seen = new Set([HIDE.c + "," + HIDE.r]);
+  const q = [{ c: HIDE.c, r: HIDE.r }];
+  while (q.length) {
+    const n = q.pop();
+    if (n.c === AIR.c && n.r === AIR.r) return true;
+    for (const next of linksOf(n.c, n.r)) {
+      const k = next.c + "," + next.r;
+      if (seen.has(k)) continue;
+      seen.add(k);
+      q.push(next);
+    }
+  }
+  return false;
+}
+
+function distPointSeg(px, py, ax, ay, bx, by) {
+  const dx = bx - ax;
+  const dy = by - ay;
+  const l2 = dx * dx + dy * dy || 1;
+  const t = clamp(((px - ax) * dx + (py - ay) * dy) / l2, 0, 1);
+  return Math.hypot(px - (ax + dx * t), py - (ay + dy * t));
+}
+
+function surfaceAt(x, y) {
+  let street = false;
+  let highway = false;
+  for (const e of edges) {
+    const a = at(e.c, e.r);
+    const b = at(e.c2, e.r2);
+    const half = e.kind === "highway" ? 52 : 38;
+    if (distPointSeg(x, y, a.x, a.y, b.x, b.y) < half) {
+      if (e.kind === "highway") highway = true;
+      else street = true;
+    }
+  }
+  if (highway) return "highway";
+  if (street) return "street";
+  for (const t of tracks) {
+    const a = at(t.c, t.r);
+    const b = at(t.c2, t.r2);
+    if (distPointSeg(x, y, a.x, a.y, b.x, b.y) < 34) return "dirt";
+  }
+  for (const p of parks) {
+    if (x >= p.x && x <= p.x + p.w && y >= p.y && y <= p.y + p.h) return "dirt";
+  }
+  return "grass";
+}
+
+function quadBounds(c, r, inset) {
+  const pts = [at(c, r), at(c + 1, r), at(c + 1, r + 1), at(c, r + 1)];
+  let cx = 0;
+  let cy = 0;
+  for (const p of pts) {
+    cx += p.x;
+    cy += p.y;
+  }
+  cx /= 4;
+  cy /= 4;
+  let minX = Infinity;
+  let minY = Infinity;
+  let maxX = -Infinity;
+  let maxY = -Infinity;
+  for (const p of pts) {
+    const dx = cx - p.x;
+    const dy = cy - p.y;
+    const len = Math.hypot(dx, dy) || 1;
+    const x = p.x + (dx / len) * inset;
+    const y = p.y + (dy / len) * inset;
+    minX = Math.min(minX, x);
+    minY = Math.min(minY, y);
+    maxX = Math.max(maxX, x);
+    maxY = Math.max(maxY, y);
+  }
+  return { x: minX, y: minY, w: maxX - minX, h: maxY - minY };
+}
+
+function buildMap() {
+  nodes = [];
+  edges = [];
+  tracks = [];
+  parks = [];
+  edgeSet.clear();
+  const rng = mulberry32(0x51A7);
+  for (let r = 0; r < ROWS; r++) {
+    for (let c = 0; c < COLS; c++) {
+      let u = c / (COLS - 1);
+      let v = r / (ROWS - 1);
+      const bulge = Math.sin(v * Math.PI);
+      u = 0.07 + u * (0.8 + bulge * 0.14) + (1 - v) * 0.03;
+      v = 0.06 + v * 0.86 + Math.sin(u * Math.PI) * 0.045;
+      if (r === 4) v += 0.018;
+      if (c === 2) u -= 0.025;
+      if (c === 7) u += 0.02;
+      let x = u * WORLD;
+      let y = v * WORLD;
+      const rim = c === 0 || r === 0 || c === COLS - 1 || r === ROWS - 1;
+      const j = rim ? 26 : 48;
+      x += (rng() - 0.5) * j * 2;
+      y += (rng() - 0.5) * j * 2;
+      nodes.push({ c, r, x, y });
+    }
+  }
+  const hide = at(HIDE.c, HIDE.r);
+  hide.x = 150;
+  hide.y = WORLD - 70;
+  const air = at(AIR.c, AIR.r);
+  air.x = WORLD - 110;
+  air.y = 130;
+
+  const protect = new Set();
+  function shield(c, r, c2, r2) { protect.add(ekey(c, r, c2, r2)); }
+  for (let c = 0; c < COLS - 1; c++) shield(c, 3, c + 1, 3);
+  for (let r = 0; r < 8; r++) shield(6, r, 6, r + 1);
+  shield(0, 9, 1, 9);
+  shield(0, 9, 0, 8);
+  shield(8, 0, 9, 0);
+  shield(9, 1, 9, 0);
+
+  for (let r = 0; r < ROWS; r++) {
+    for (let c = 0; c < COLS - 1; c++) {
+      const key = ekey(c, r, c + 1, r);
+      addEdge(c, r, c + 1, r, protect.has(key) && r === 3 ? "highway" : "street");
+    }
+  }
+  for (let c = 0; c < COLS; c++) {
+    for (let r = 0; r < ROWS - 1; r++) {
+      const key = ekey(c, r, c, r + 1);
+      addEdge(c, r, c, r + 1, protect.has(key) && c === 6 ? "highway" : "street");
+    }
+  }
+  for (const e of edges) {
+    if (protect.has(e.key) && (e.r === 3 && e.r2 === 3 || e.c === 6 && e.c2 === 6)) e.kind = "highway";
+  }
+
+  const candidates = edges.filter((e) => !protect.has(e.key));
+  for (let i = candidates.length - 1; i > 0; i--) {
+    const j = Math.floor(rng() * (i + 1));
+    const tmp = candidates[i];
+    candidates[i] = candidates[j];
+    candidates[j] = tmp;
+  }
+  let cut = 0;
+  for (const e of candidates) {
+    if (cut >= 36) break;
+    if (degree(e.c, e.r) <= 1 || degree(e.c2, e.r2) <= 1) continue;
+    removeEdge(e.key);
+    if (!reachesAirport() || degree(e.c, e.r) < 1 || degree(e.c2, e.r2) < 1) {
+      tracks.pop();
+      addEdge(e.c, e.r, e.c2, e.r2, e.kind);
+      const back = edges[edges.length - 1];
+      back.bend = e.bend;
+      continue;
+    }
+    cut++;
+  }
+
+  const diagonals = [
+    [1, 8, 2, 7, 1, 7],
+    [3, 5, 4, 4, 3, 4],
+    [5, 2, 6, 1, 5, 1],
+    [8, 7, 9, 6, 8, 6],
+  ];
+  const open = new Set();
+  for (const d of diagonals) {
+    addEdge(d[0], d[1], d[2], d[3], "lane");
+    open.add(d[4] + "," + d[5]);
+  }
+  for (const key of ["0,5", "0,6", "1,5", "8,2", "2,2"]) open.add(key);
+
+  let minX = Infinity;
+  let minY = Infinity;
+  let maxX = -Infinity;
+  let maxY = -Infinity;
+  for (const n of nodes) {
+    minX = Math.min(minX, n.x);
+    minY = Math.min(minY, n.y);
+    maxX = Math.max(maxX, n.x);
+    maxY = Math.max(maxY, n.y);
+  }
+  city = { minX, minY, maxX, maxY, open };
+  const pad = 70;
+  borderWalls = [
+    { x: minX - 1100, y: minY - 1100, w: 1000, h: maxY - minY + 2200 },
+    { x: maxX + pad, y: minY - 1100, w: 1000, h: maxY - minY + 2200 },
+    { x: minX - pad, y: minY - 1100, w: maxX - minX + pad * 2, h: 1000 },
+    { x: minX - pad, y: maxY + pad, w: maxX - minX + pad * 2, h: 1000 },
+  ];
+}
+
 function buildCity() {
   buildings = [];
+  parks = [];
   const rng = mulberry32(0xC171);
-  const min = -ROAD / 2;
-  const maxX = WORLD + ROAD / 2;
-  const maxY = WORLD + ROAD / 2;
-  borderWalls = [
-    { x: min - 900, y: min - 900, w: 900, h: maxY - min + 1800 },
-    { x: maxX, y: min - 900, w: 900, h: maxY - min + 1800 },
-    { x: min, y: min - 900, w: maxX - min, h: 900 },
-    { x: min, y: maxY, w: maxX - min, h: 900 },
-  ];
   for (let r = 0; r < ROWS - 1; r++) {
     for (let c = 0; c < COLS - 1; c++) {
-      const inset = 9;
-      const downtown = Math.hypot(c - 4.2, r - 3.5);
-      let rise = 32 + rng() * 58;
-      if (downtown < 2.5) rise += 80 + rng() * 110;
-      else if (downtown < 4) rise += 24 + rng() * 40;
-      if ((c * 3 + r) % 6 === 0) rise += 28;
-      buildings.push({
-        x: c * GAP + ROAD / 2 + inset,
-        y: r * GAP + ROAD / 2 + inset,
-        w: GAP - ROAD - inset * 2,
-        h: GAP - ROAD - inset * 2,
-        rise,
-        lit: 0.55 + rng() * 0.9,
-        accent: rng() > 0.82,
-      });
+      const lot = quadBounds(c, r, 56);
+      if (lot.w < 34 || lot.h < 34) continue;
+      if (city.open && city.open.has(c + "," + r)) {
+        parks.push(lot);
+        continue;
+      }
+      const downtown = Math.hypot(c - 4.2, r - 3.2);
+      let rise = 18 + rng() * 36;
+      if (downtown < 2.1) rise = 100 + rng() * 150;
+      else if (downtown < 3.8) rise += 28 + rng() * 48;
+      if (rng() < 0.16) rise = 14 + rng() * 12;
+      const pushLot = (x, y, w, h, tall) => {
+        if (w < 26 || h < 26) return;
+        buildings.push({
+          x, y, w, h,
+          rise: tall,
+          lit: 0.2,
+          accent: rng() > 0.82,
+        });
+      };
+      if (lot.w > 108 && lot.h > 70 && rng() > 0.62) {
+        const gap = 14;
+        const left = (lot.w - gap) * (0.42 + rng() * 0.16);
+        pushLot(lot.x, lot.y, left, lot.h, rise);
+        pushLot(lot.x + left + gap, lot.y, lot.w - left - gap, lot.h, rise * (0.55 + rng() * 0.5));
+      } else {
+        pushLot(lot.x, lot.y, lot.w, lot.h, rise);
+      }
     }
   }
 }
@@ -286,16 +567,11 @@ function buildHazards(seed) {
     const key = c + "," + r;
     if (forbid.has(key)) continue;
     if (roadblocks.some((b) => Math.abs(b.c - c) + Math.abs(b.r - r) <= 1)) continue;
-    roadblocks.push({ c, r, x: c * GAP, y: r * GAP });
+    const spot = at(c, r);
+    roadblocks.push({ c, r, x: spot.x, y: spot.y });
     forbid.add(key);
   }
-  const segs = [];
-  for (let r = 0; r < ROWS; r++) {
-    for (let c = 0; c < COLS - 1; c++) segs.push({ c, r, dir: "h" });
-  }
-  for (let c = 0; c < COLS; c++) {
-    for (let r = 0; r < ROWS - 1; r++) segs.push({ c, r, dir: "v" });
-  }
+  const segs = edges.filter((e) => e.kind !== "highway");
   for (let i = segs.length - 1; i > 0; i--) {
     const j = Math.floor(rng() * (i + 1));
     const tmp = segs[i];
@@ -304,20 +580,27 @@ function buildHazards(seed) {
   }
   for (const seg of segs) {
     if (spikes.length >= 5) break;
-    const c2 = seg.c + (seg.dir === "h" ? 1 : 0);
-    const r2 = seg.r + (seg.dir === "v" ? 1 : 0);
-    const touchesHide = (seg.c === HIDE.c && seg.r === HIDE.r) || (c2 === HIDE.c && r2 === HIDE.r);
-    const touchesAir = (seg.c === AIR.c && seg.r === AIR.r) || (c2 === AIR.c && r2 === AIR.r);
+    const touchesHide = (seg.c === HIDE.c && seg.r === HIDE.r) || (seg.c2 === HIDE.c && seg.r2 === HIDE.r);
+    const touchesAir = (seg.c === AIR.c && seg.r === AIR.r) || (seg.c2 === AIR.c && seg.r2 === AIR.r);
     if (touchesHide || touchesAir) continue;
-    const x = (seg.c + (seg.dir === "h" ? 0.5 : 0)) * GAP;
-    const y = (seg.r + (seg.dir === "v" ? 0.5 : 0)) * GAP;
-    if (roadblocks.some((b) => Math.hypot(b.x - x, b.y - y) < GAP * 0.55)) continue;
-    spikes.push({ x, y, across: seg.dir === "h" ? "v" : "h", hit: false });
+    const a = at(seg.c, seg.r);
+    const b = at(seg.c2, seg.r2);
+    const x = (a.x + b.x) / 2;
+    const y = (a.y + b.y) / 2;
+    const dx = b.x - a.x;
+    const dy = b.y - a.y;
+    const ang = Math.atan2(dy, dx);
+    const axis = Math.min(Math.abs(ang), Math.abs(Math.abs(ang) - Math.PI / 2), Math.abs(Math.abs(ang) - Math.PI));
+    if (axis > 0.45) continue;
+    if (roadblocks.some((blk) => Math.hypot(blk.x - x, blk.y - y) < 120)) continue;
+    const across = Math.abs(dx) >= Math.abs(dy) ? "v" : "h";
+    spikes.push({ x, y, across, angle: ang, hit: false });
   }
+  const hideN = at(HIDE.c, HIDE.r);
   cops = COP_SPAWNS.map((s, i) => ({
-    x: s.c * GAP,
-    y: s.r * GAP,
-    heading: Math.atan2(HIDE.r - s.r, HIDE.c - s.c),
+    x: at(s.c, s.r).x,
+    y: at(s.c, s.r).y,
+    heading: Math.atan2(hideN.y - at(s.c, s.r).y, hideN.x - at(s.c, s.r).x),
     vx: 0,
     vy: 0,
     stuck: 0,
@@ -374,7 +657,8 @@ function pickNodeScreen(sx, sy) {
   let bestD = 34;
   for (let r = 0; r < ROWS; r++) {
     for (let c = 0; c < COLS; c++) {
-      const p = projectGame(c * GAP, 2, r * GAP);
+      const n = at(c, r);
+      const p = projectGame(n.x, 2, n.y);
       if (!p) continue;
       const d = Math.hypot(sx - p.x, sy - p.y);
       if (d <= bestD) {
@@ -388,14 +672,15 @@ function pickNodeScreen(sx, sy) {
 
 function nodesInView() {
   if (!camera) return 0;
-  let n = 0;
+  let count = 0;
   for (let r = 0; r < ROWS; r++) {
     for (let c = 0; c < COLS; c++) {
-      const p = projectGame(c * GAP, 2, r * GAP);
-      if (p && p.x >= 0 && p.y >= 0 && p.x <= viewW && p.y <= viewH) n++;
+      const n = at(c, r);
+      const p = projectGame(n.x, 2, n.y);
+      if (p && p.x >= 0 && p.y >= 0 && p.x <= viewW && p.y <= viewH) count++;
     }
   }
-  return n;
+  return count;
 }
 
 function pointerPos(e) {
@@ -461,11 +746,11 @@ window.addEventListener("pointerup", () => {
 
 function tryStart() {
   if (mode !== "planning" || !routeComplete()) return;
-  const a = route[0];
-  const b = route[1];
-  car.x = a.c * GAP;
-  car.y = a.r * GAP;
-  car.heading = Math.atan2((b.r - a.r) * GAP, (b.c - a.c) * GAP);
+  const a = at(route[0].c, route[0].r);
+  const b = at(route[1].c, route[1].r);
+  car.x = a.x;
+  car.y = a.y;
+  car.heading = Math.atan2(b.y - a.y, b.x - a.x);
   car.vx = 0;
   car.vy = 0;
   car.forward = 0;
@@ -520,13 +805,8 @@ function endRun(reason) {
 
 function nearbyRects(x, y) {
   const rects = borderWalls.slice();
-  const c = Math.floor(x / GAP);
-  const r = Math.floor(y / GAP);
-  for (let rr = r - 1; rr <= r + 1; rr++) {
-    for (let cc = c - 1; cc <= c + 1; cc++) {
-      if (rr < 0 || cc < 0 || rr >= ROWS - 1 || cc >= COLS - 1) continue;
-      rects.push(buildings[rr * (COLS - 1) + cc]);
-    }
+  for (const b of buildings) {
+    if (x > b.x - 90 && x < b.x + b.w + 90 && y > b.y - 90 && y < b.y + b.h + 90) rects.push(b);
   }
   return rects;
 }
@@ -730,6 +1010,20 @@ function updateCar(dt) {
   if (drive === "D" && !boosting && forward > GEAR_MAX[car.gear]) {
     forward = Math.max(GEAR_MAX[car.gear], forward - 140 * dt);
   }
+  const surf = surfaceAt(car.x, car.y);
+  if (surf === "grass") {
+    const lim = 64;
+    if (forward > lim) forward = Math.max(lim, forward - 240 * dt);
+    if (forward < -lim) forward = Math.min(-lim, forward + 240 * dt);
+    forward -= Math.sign(forward) * 90 * dt;
+  } else if (surf === "dirt") {
+    const lim = 118;
+    if (forward > lim) forward = Math.max(lim, forward - 180 * dt);
+    if (forward < -lim) forward = Math.min(-lim, forward + 180 * dt);
+  } else if (surf === "highway" && drive === "D" && gas) {
+    const lim = Math.min(BOOST_MAX, (boosting ? BOOST_MAX : GEAR_MAX[car.gear]) * 1.16);
+    if (forward < lim) forward = Math.min(lim, forward + 50 * dt);
+  }
   const speedAbs = Math.abs(forward);
   const authority = clamp(speedAbs / 60, 0.42, 1);
   const turn = steerInput * (hb ? 4.15 : 2.25) * authority;
@@ -788,29 +1082,36 @@ function updateCar(dt) {
   }
 }
 
+function nearestNode(x, y) {
+  let best = nodes[0];
+  let bestD = Infinity;
+  for (const n of nodes) {
+    const d = (n.x - x) * (n.x - x) + (n.y - y) * (n.y - y);
+    if (d < bestD) {
+      bestD = d;
+      best = n;
+    }
+  }
+  return best;
+}
+
 function copTarget(cop) {
   if (Math.hypot(car.x - cop.x, car.y - cop.y) < 160) return { x: car.x, y: car.y };
-  const ic = clamp(Math.round(cop.x / GAP), 0, COLS - 1);
-  const ir = clamp(Math.round(cop.y / GAP), 0, ROWS - 1);
-  const pc = clamp(Math.round(car.x / GAP), 0, COLS - 1);
-  const pr = clamp(Math.round(car.y / GAP), 0, ROWS - 1);
-  const options = [];
-  if (ic !== pc) options.push({ c: ic + Math.sign(pc - ic), r: ir, bias: 0 });
-  if (ir !== pr) options.push({ c: ic, r: ir + Math.sign(pr - ir), bias: 0 });
-  if (ic + 1 < COLS) options.push({ c: ic + 1, r: ir, bias: 0.35 });
-  if (ic - 1 >= 0) options.push({ c: ic - 1, r: ir, bias: 0.35 });
-  if (ir + 1 < ROWS) options.push({ c: ic, r: ir + 1, bias: 0.35 });
-  if (ir - 1 >= 0) options.push({ c: ic, r: ir - 1, bias: 0.35 });
+  const here = nearestNode(cop.x, cop.y);
+  const player = nearestNode(car.x, car.y);
   let best = null;
   let bestScore = Infinity;
-  for (const o of options) {
-    if (o.c < 0 || o.r < 0 || o.c >= COLS || o.r >= ROWS) continue;
+  for (const o of linksOf(here.c, here.r)) {
     if (cellBlocked(o.c, o.r)) continue;
-    const score = Math.abs(o.c - pc) + Math.abs(o.r - pr) + o.bias;
-    if (score < bestScore) { bestScore = score; best = o; }
+    const n = at(o.c, o.r);
+    const score = Math.hypot(n.x - player.x, n.y - player.y) + (o.kind === "highway" ? -30 : 0);
+    if (score < bestScore) {
+      bestScore = score;
+      best = n;
+    }
   }
   if (!best) return { x: car.x, y: car.y };
-  return { x: best.c * GAP, y: best.r * GAP };
+  return { x: best.x, y: best.y };
 }
 
 function updateCop(cop, dt) {
@@ -907,7 +1208,8 @@ function update(dt) {
         car.copCd = 0.45;
       }
     }
-    const apDist = Math.hypot(car.x - AIR.c * GAP, car.y - AIR.r * GAP);
+    const airp = at(AIR.c, AIR.r);
+    const apDist = Math.hypot(car.x - airp.x, car.y - airp.y);
     if (apDist < 52) endRun("escaped");
     else if (car.health <= 0) endRun("wrecked");
     else {
@@ -1020,72 +1322,87 @@ function makeGroundTexture() {
   const c = document.createElement("canvas");
   c.width = c.height = S;
   const g = c.getContext("2d");
-  const min = -ROAD / 2;
-  const span = WORLD + ROAD;
-  const X = (v) => ((v - min) / span) * S;
-  const Y = (v) => ((v - min) / span) * S;
-  g.fillStyle = "#8ea36a";
+  const X = (v) => ((v - MAP_MIN) / MAP_SPAN) * S;
+  const Y = (v) => ((v - MAP_MIN) / MAP_SPAN) * S;
+  const px = (world) => (world / MAP_SPAN) * S;
+  g.fillStyle = "#6eafc6";
   g.fillRect(0, 0, S, S);
-  g.fillStyle = "#d4cfc3";
-  const walk = ROAD + 26;
-  for (let r = 0; r < ROWS; r++) g.fillRect(0, Y(r * GAP - walk / 2), S, (walk / span) * S);
-  for (let col = 0; col < COLS; col++) g.fillRect(X(col * GAP - walk / 2), 0, (walk / span) * S, S);
-  g.fillStyle = "#5a5e64";
-  for (let r = 0; r < ROWS; r++) g.fillRect(0, Y(r * GAP - ROAD / 2), S, (ROAD / span) * S);
-  for (let col = 0; col < COLS; col++) g.fillRect(X(col * GAP - ROAD / 2), 0, (ROAD / span) * S, S);
-  const wear = mulberry32(19);
-  for (let i = 0; i < 280; i++) {
-    g.fillStyle = "rgba(30, 30, 32, " + (0.05 + wear() * 0.08) + ")";
-    const rw = 6 + wear() * 28;
-    const rh = 3 + wear() * 10;
-    g.fillRect(wear() * S, wear() * S, rw, rh);
+  g.fillStyle = "#8fb7a4";
+  for (let i = 0; i < 18; i++) {
+    g.globalAlpha = 0.25;
+    g.beginPath();
+    g.ellipse(80 + i * 120, 40 + (i % 5) * 30, 90, 26, 0.4, 0, Math.PI * 2);
+    g.fill();
   }
-  g.strokeStyle = "#f3f1ea";
-  g.lineWidth = 4;
-  g.setLineDash([]);
-  g.beginPath();
-  for (let r = 0; r < ROWS; r++) {
-    g.moveTo(0, Y(r * GAP - ROAD / 2 + 4));
-    g.lineTo(S, Y(r * GAP - ROAD / 2 + 4));
-    g.moveTo(0, Y(r * GAP + ROAD / 2 - 4));
-    g.lineTo(S, Y(r * GAP + ROAD / 2 - 4));
+  g.globalAlpha = 1;
+  const centerX = (city.minX + city.maxX) / 2;
+  const centerY = (city.minY + city.maxY) / 2;
+  const rim = [];
+  for (let c = 0; c < COLS; c++) rim.push(at(c, 0));
+  for (let r = 1; r < ROWS; r++) rim.push(at(COLS - 1, r));
+  for (let c = COLS - 2; c >= 0; c--) rim.push(at(c, ROWS - 1));
+  for (let r = ROWS - 2; r >= 1; r--) rim.push(at(0, r));
+  function traceRim(grow) {
+    g.beginPath();
+    rim.forEach((n, i) => {
+      const dx = n.x - centerX;
+      const dy = n.y - centerY;
+      const len = Math.hypot(dx, dy) || 1;
+      const x = X(n.x + (dx / len) * grow);
+      const y = Y(n.y + (dy / len) * grow);
+      if (i === 0) g.moveTo(x, y);
+      else g.lineTo(x, y);
+    });
+    g.closePath();
   }
-  for (let col = 0; col < COLS; col++) {
-    g.moveTo(X(col * GAP - ROAD / 2 + 4), 0);
-    g.lineTo(X(col * GAP - ROAD / 2 + 4), S);
-    g.moveTo(X(col * GAP + ROAD / 2 - 4), 0);
-    g.lineTo(X(col * GAP + ROAD / 2 - 4), S);
+  g.fillStyle = "#c6b48a";
+  traceRim(78);
+  g.fill();
+  g.fillStyle = "#7d9a62";
+  traceRim(36);
+  g.fill();
+  for (const p of parks) {
+    g.fillStyle = "#8b6a3e";
+    g.beginPath();
+    g.ellipse(X(p.x + p.w / 2), Y(p.y + p.h / 2), px(p.w * 0.48), px(p.h * 0.42), 0.2, 0, Math.PI * 2);
+    g.fill();
+    g.fillStyle = "#6f8f4e";
+    g.beginPath();
+    g.ellipse(X(p.x + p.w * 0.35), Y(p.y + p.h * 0.4), px(p.w * 0.22), px(p.h * 0.16), 0.5, 0, Math.PI * 2);
+    g.fill();
   }
-  g.stroke();
-  g.strokeStyle = "#e0b12a";
-  g.lineWidth = 3.4;
-  g.beginPath();
-  for (let r = 0; r < ROWS; r++) {
-    g.moveTo(0, Y(r * GAP - 1.6));
-    g.lineTo(S, Y(r * GAP - 1.6));
-    g.moveTo(0, Y(r * GAP + 1.6));
-    g.lineTo(S, Y(r * GAP + 1.6));
+  function curve(a, b, bend) {
+    const mx = (a.x + b.x) / 2;
+    const my = (a.y + b.y) / 2;
+    const dx = b.x - a.x;
+    const dy = b.y - a.y;
+    const len = Math.hypot(dx, dy) || 1;
+    g.moveTo(X(a.x), Y(a.y));
+    g.quadraticCurveTo(X(mx + (-dy / len) * bend), Y(my + (dx / len) * bend), X(b.x), Y(b.y));
   }
-  for (let col = 0; col < COLS; col++) {
-    g.moveTo(X(col * GAP - 1.6), 0);
-    g.lineTo(X(col * GAP - 1.6), S);
-    g.moveTo(X(col * GAP + 1.6), 0);
-    g.lineTo(X(col * GAP + 1.6), S);
+  function paint(list, width, color, dash) {
+    g.strokeStyle = color;
+    g.lineWidth = px(width);
+    g.setLineDash(dash || []);
+    g.beginPath();
+    for (const e of list) curve(at(e.c, e.r), at(e.c2, e.r2), e.bend);
+    g.stroke();
+    g.setLineDash([]);
   }
-  g.stroke();
-  g.fillStyle = "#f4f2ec";
-  for (let r = 0; r < ROWS; r++) {
-    for (let col = 0; col < COLS; col++) {
-      for (let k = 0; k < 4; k++) {
-        const stripe = 3.2;
-        const gap = 3.4;
-        g.fillRect(X(col * GAP + ROAD / 2 + 2), Y(r * GAP - 10 + k * (stripe + gap)), (14 / span) * S, (stripe / span) * S);
-        g.fillRect(X(col * GAP - ROAD / 2 - 16), Y(r * GAP - 10 + k * (stripe + gap)), (14 / span) * S, (stripe / span) * S);
-        g.fillRect(X(col * GAP - 10 + k * (stripe + gap)), Y(r * GAP + ROAD / 2 + 2), (stripe / span) * S, (14 / span) * S);
-        g.fillRect(X(col * GAP - 10 + k * (stripe + gap)), Y(r * GAP - ROAD / 2 - 16), (stripe / span) * S, (14 / span) * S);
-      }
-    }
-  }
+  g.lineCap = "round";
+  g.lineJoin = "round";
+  paint(tracks, 34, "#b7a07a");
+  const highways = edges.filter((e) => e.kind === "highway");
+  const lanes = edges.filter((e) => e.kind === "lane");
+  const streets = edges.filter((e) => e.kind === "street");
+  paint(edges, 86, "#d5d0c4");
+  paint(highways, 108, "#d9d4c8");
+  paint(streets, 58, "#5a5f66");
+  paint(lanes, 40, "#5a5f66");
+  paint(highways, 96, "#6c7278");
+  paint(streets, 2.4, "#e6b423", [18, 16]);
+  paint(lanes, 2, "#f4f1ea", [14, 12]);
+  paint(highways, 3.2, "#f7f4ee");
   const tex = new THREE.CanvasTexture(c);
   tex.colorSpace = THREE.SRGBColorSpace;
   tex.anisotropy = 8;
@@ -1164,13 +1481,19 @@ function policeStripeTexture() {
   const g = c.getContext("2d");
   g.fillStyle = "#f4f6f8";
   g.fillRect(0, 0, 256, 64);
-  g.fillStyle = "#163a86";
-  g.fillRect(0, 18, 256, 28);
-  g.fillStyle = "#f2f4f7";
-  g.font = "700 22px Inter, sans-serif";
+  g.fillStyle = "#123a86";
+  g.fillRect(0, 16, 256, 26);
+  g.fillStyle = "#e2b423";
+  g.fillRect(0, 42, 256, 4);
+  for (let i = 0; i < 6; i++) {
+    g.fillStyle = i % 2 ? "#123a86" : "#f4f6f8";
+    g.fillRect(196 + i * 10, 8, 10, 10);
+  }
+  g.fillStyle = "#f7f8fa";
+  g.font = "700 20px Inter, sans-serif";
   g.textAlign = "center";
   g.textBaseline = "middle";
-  g.fillText("POLICE", 128, 32);
+  g.fillText("POLICE", 108, 29);
   const tex = new THREE.CanvasTexture(c);
   tex.colorSpace = THREE.SRGBColorSpace;
   return tex;
@@ -1178,57 +1501,74 @@ function policeStripeTexture() {
 
 function makeCybertruck() {
   const g = new THREE.Group();
-  const steel = new THREE.MeshStandardMaterial({ color: 0xd7dbe2, metalness: 0.58, roughness: 0.46 });
-  const dark = new THREE.MeshStandardMaterial({ color: 0x1a1e24, roughness: 0.45, metalness: 0.35 });
-  const glass = new THREE.MeshStandardMaterial({ color: 0x1c2833, roughness: 0.08, metalness: 0.55 });
+  const steel = new THREE.MeshStandardMaterial({ color: 0xdfe3e8, metalness: 0.72, roughness: 0.32 });
+  const steel2 = new THREE.MeshStandardMaterial({ color: 0xc5cbd2, metalness: 0.66, roughness: 0.38 });
+  const dark = new THREE.MeshStandardMaterial({ color: 0x14181d, roughness: 0.5, metalness: 0.25 });
+  const glass = new THREE.MeshStandardMaterial({ color: 0x1a242e, roughness: 0.06, metalness: 0.62 });
   const body = new THREE.Mesh(extrudeProfile([
-    [17.2, 2.2], [9.4, 4.5], [2.4, 9.5], [-7.2, 9.15], [-16.4, 5.15], [-16.4, 2.2],
-  ], 13.2), steel);
+    [18.2, 1.9], [17.4, 3.7], [8.6, 4.15], [1.2, 9.05], [-8.4, 8.85], [-15.6, 8.15], [-17.2, 4.7], [-17.2, 1.9],
+  ], 11.6), steel);
   body.castShadow = true;
   body.receiveShadow = true;
   g.add(body);
-  const cabin = new THREE.Mesh(extrudeProfile([
-    [8.4, 4.7], [2.8, 8.85], [-6.4, 8.55], [-6.6, 5.05],
-  ], 11.2), glass);
-  cabin.castShadow = true;
-  g.add(cabin);
-  const paneGeo = extrudeProfile([
-    [7.2, 5.15], [2.7, 8.55], [-6.0, 8.25], [-6.2, 5.35],
-  ], 0.18);
-  for (const z of [6.72, -6.72]) {
-    const pane = new THREE.Mesh(paneGeo, glass);
+  const shoulder = new THREE.Mesh(extrudeProfile([
+    [16.6, 3.55], [8.2, 3.85], [2.2, 7.15], [-7.2, 7.05], [-14.8, 6.7], [-14.8, 3.7],
+  ], 11.7), steel2);
+  g.add(shoulder);
+  const glassGeo = extrudeProfile([
+    [6.8, 4.55], [1.55, 8.35], [-6.6, 8.15], [-8.6, 4.7],
+  ], 0.2);
+  for (const z of [6.05, -6.05]) {
+    const pane = new THREE.Mesh(glassGeo, glass);
     pane.position.z = z;
     g.add(pane);
   }
-  const clad = new THREE.Mesh(new THREE.BoxGeometry(32.6, 1.15, 13.4), dark);
-  clad.position.set(0.2, 2.15, 0);
+  const sailGeo = extrudeProfile([
+    [-8.8, 4.7], [-7.2, 8.15], [-14.6, 7.7], [-15.8, 4.85],
+  ], 0.2);
+  for (const z of [6.05, -6.05]) {
+    const sail = new THREE.Mesh(sailGeo, glass);
+    sail.position.z = z;
+    g.add(sail);
+  }
+  const clad = new THREE.Mesh(new THREE.BoxGeometry(34.2, 1.05, 12.5), dark);
+  clad.position.set(0.2, 1.85, 0);
   g.add(clad);
-  const bed = new THREE.Mesh(new THREE.BoxGeometry(8.2, 0.25, 11.4), dark);
-  bed.position.set(-11.6, 5.05, 0);
+  const bed = new THREE.Mesh(new THREE.BoxGeometry(7.4, 0.22, 10.2), dark);
+  bed.position.set(-12.2, 4.85, 0);
   g.add(bed);
-  const brakeMat = new THREE.MeshStandardMaterial({ color: 0x3a1014, emissive: 0xff2a36, emissiveIntensity: 0.35, roughness: 0.4 });
-  const tail = new THREE.Mesh(new THREE.BoxGeometry(0.4, 0.85, 12.2), brakeMat);
-  tail.position.set(-16.6, 4.35, 0);
+  for (const z of [-5.4, 5.4]) {
+    const mirror = new THREE.Mesh(new THREE.BoxGeometry(1.3, 0.7, 1.6), dark);
+    mirror.position.set(3.4, 6.3, z);
+    g.add(mirror);
+  }
+  const brakeMat = new THREE.MeshStandardMaterial({ color: 0x3a1014, emissive: 0xff2430, emissiveIntensity: 0.7, roughness: 0.35 });
+  const tail = new THREE.Mesh(new THREE.BoxGeometry(0.28, 0.42, 11.4), brakeMat);
+  tail.position.set(-17.25, 3.55, 0);
   g.add(tail);
   g.userData.brake = brakeMat;
-  const lamp = new THREE.Mesh(
-    new THREE.BoxGeometry(0.28, 0.42, 10.4),
-    new THREE.MeshStandardMaterial({ color: 0xf4f7ff, emissive: 0xfff6e8, emissiveIntensity: 0.35, roughness: 0.25 })
-  );
-  lamp.position.set(17.15, 3.35, 0);
+  const lampMat = new THREE.MeshStandardMaterial({ color: 0xf7f8ff, emissive: 0xfff4e0, emissiveIntensity: 0.85, roughness: 0.2 });
+  const lamp = new THREE.Mesh(new THREE.BoxGeometry(0.22, 0.28, 10.6), lampMat);
+  lamp.position.set(17.55, 3.45, 0);
   g.add(lamp);
-  addWheels(g, 3.45, 2.5, [
-    { x: 9.4, z: 6.7, front: true },
-    { x: 9.4, z: -6.7, front: true },
-    { x: -10.4, z: 6.7, front: false },
-    { x: -10.4, z: -6.7, front: false },
-  ], 0xc5c8cc);
+  addWheels(g, 3.55, 2.35, [
+    { x: 9.6, z: 6.55, front: true },
+    { x: 9.6, z: -6.55, front: true },
+    { x: -10.6, z: 6.55, front: false },
+    { x: -10.6, z: -6.55, front: false },
+  ], 0xd5d8dc);
+  const arch = new THREE.MeshStandardMaterial({ color: 0x101216, roughness: 0.7 });
+  for (const w of [{ x: 9.6, z: 6.15 }, { x: 9.6, z: -6.15 }, { x: -10.6, z: 6.15 }, { x: -10.6, z: -6.15 }]) {
+    const liner = new THREE.Mesh(new THREE.BoxGeometry(7.2, 3.4, 0.35), arch);
+    liner.position.set(w.x, 3.5, w.z);
+    g.add(liner);
+  }
   const flame = new THREE.Mesh(
     new THREE.ConeGeometry(0.7, 3.2, 6),
     new THREE.MeshBasicMaterial({ color: 0xff8a3a, transparent: true, opacity: 0.75 })
   );
   flame.rotation.z = Math.PI / 2;
-  flame.position.set(-18.2, 3.4, 0);
+  flame.position.set(-18.4, 3.2, 0);
   flame.visible = false;
   g.add(flame);
   g.userData.flame = flame;
@@ -1237,66 +1577,93 @@ function makeCybertruck() {
 
 function makeSquadCar() {
   const g = new THREE.Group();
-  const paint = new THREE.MeshStandardMaterial({ color: 0xf3f5f7, roughness: 0.42, metalness: 0.08 });
-  const glass = new THREE.MeshStandardMaterial({ color: 0x1a2832, roughness: 0.08, metalness: 0.4 });
-  const black = new THREE.MeshStandardMaterial({ color: 0x1b1d22, roughness: 0.55, metalness: 0.25 });
-  const body = new THREE.Mesh(new THREE.BoxGeometry(29.5, 3.3, 13.2), paint);
-  body.position.y = 3.7;
+  const paint = new THREE.MeshStandardMaterial({ color: 0xf7f8f6, roughness: 0.38, metalness: 0.12 });
+  const glass = new THREE.MeshStandardMaterial({ color: 0x1b2832, roughness: 0.06, metalness: 0.45 });
+  const black = new THREE.MeshStandardMaterial({ color: 0x1a1c20, roughness: 0.55, metalness: 0.3 });
+  const body = new THREE.Mesh(extrudeProfile([
+    [15.4, 1.85], [14.8, 3.35], [11.2, 4.55], [5.4, 4.85], [2.4, 7.55], [-5.2, 7.7], [-8.6, 5.35], [-12.6, 4.55], [-14.8, 3.25], [-14.8, 1.85],
+  ], 11.4), paint);
   body.castShadow = true;
+  body.receiveShadow = true;
   g.add(body);
-  const cabin = new THREE.Mesh(new THREE.BoxGeometry(12.4, 3.4, 12.2), glass);
-  cabin.position.set(-1.2, 6.85, 0);
+  const winGeo = extrudeProfile([
+    [3.6, 5.05], [2.15, 7.05], [-5.2, 7.15], [-7.6, 5.2],
+  ], 0.18);
+  for (const z of [5.85, -5.85]) {
+    const cabin = new THREE.Mesh(winGeo, glass);
+    cabin.position.z = z;
+    cabin.castShadow = true;
+    g.add(cabin);
+  }
+  const cabin = new THREE.Mesh(extrudeProfile([
+    [4.2, 4.9], [2.2, 7.25], [-5.4, 7.35], [-8.2, 5.15], [-4.8, 4.95],
+  ], 10.6), glass);
   cabin.castShadow = true;
   g.add(cabin);
-  const hood = new THREE.Mesh(new THREE.BoxGeometry(7.2, 0.45, 12.6), paint);
-  hood.position.set(8.2, 5.35, 0);
-  g.add(hood);
-  const trunk = new THREE.Mesh(new THREE.BoxGeometry(5.4, 0.7, 12.4), paint);
-  trunk.position.set(-10.2, 5.15, 0);
-  g.add(trunk);
-  const grille = new THREE.Mesh(new THREE.BoxGeometry(0.4, 1.5, 7.2), black);
-  grille.position.set(14.7, 3.5, 0);
+  const rocker = new THREE.Mesh(new THREE.BoxGeometry(28.5, 0.7, 12.6), black);
+  rocker.position.set(-0.2, 1.9, 0);
+  g.add(rocker);
+  const grille = new THREE.Mesh(new THREE.BoxGeometry(0.35, 1.35, 6.4), black);
+  grille.position.set(15.15, 3.15, 0);
   g.add(grille);
-  const bumper = new THREE.Mesh(new THREE.BoxGeometry(0.7, 1.5, 13.4), black);
-  bumper.position.set(15.1, 2.5, 0);
+  const bumper = new THREE.Mesh(new THREE.BoxGeometry(0.8, 1.15, 12.8), black);
+  bumper.position.set(15.45, 2.35, 0);
   g.add(bumper);
-  const push = new THREE.Mesh(new THREE.BoxGeometry(0.45, 1.1, 12.2), black);
-  push.position.set(15.8, 2.7, 0);
+  const push = new THREE.Mesh(new THREE.BoxGeometry(0.4, 0.9, 11.4), black);
+  push.position.set(16.05, 2.55, 0);
   g.add(push);
-  const brakeMat = new THREE.MeshStandardMaterial({ color: 0x3a1014, emissive: 0xff2a36, emissiveIntensity: 0.3, roughness: 0.45 });
-  const tail = new THREE.Mesh(new THREE.BoxGeometry(0.3, 0.7, 10.6), brakeMat);
-  tail.position.set(-14.8, 4.1, 0);
-  g.add(tail);
+  for (const z of [-3.2, 3.2]) {
+    const bar = new THREE.Mesh(new THREE.BoxGeometry(1.1, 0.35, 0.35), black);
+    bar.position.set(15.7, 2.7, z);
+    g.add(bar);
+  }
+  const lampMat = new THREE.MeshStandardMaterial({ color: 0xfff6e4, emissive: 0xfff1cc, emissiveIntensity: 0.45, roughness: 0.3 });
+  for (const z of [-4.4, 4.4]) {
+    const head = new THREE.Mesh(new THREE.BoxGeometry(0.25, 0.7, 2.1), lampMat);
+    head.position.set(15.2, 3.35, z);
+    g.add(head);
+  }
+  const brakeMat = new THREE.MeshStandardMaterial({ color: 0x5a1016, emissive: 0xff2a36, emissiveIntensity: 0.55, roughness: 0.4 });
+  for (const z of [-4.2, 4.2]) {
+    const tail = new THREE.Mesh(new THREE.BoxGeometry(0.25, 0.55, 2.2), brakeMat);
+    tail.position.set(-14.85, 3.55, z);
+    g.add(tail);
+  }
   g.userData.brake = brakeMat;
-  const stripeMat = new THREE.MeshStandardMaterial({ map: policeStripeTexture(), roughness: 0.5, metalness: 0.05 });
-  for (const z of [6.62, -6.62]) {
-    const stripe = new THREE.Mesh(new THREE.PlaneGeometry(18, 2.4), stripeMat);
-    stripe.position.set(-1, 3.9, z);
+  const stripeMat = new THREE.MeshStandardMaterial({ map: policeStripeTexture(), roughness: 0.45, metalness: 0.05 });
+  for (const z of [5.82, -5.82]) {
+    const stripe = new THREE.Mesh(new THREE.PlaneGeometry(16.5, 2.15), stripeMat);
+    stripe.position.set(-1.2, 3.55, z);
     if (z < 0) stripe.rotation.y = Math.PI;
     g.add(stripe);
   }
-  const bar = new THREE.Mesh(new THREE.BoxGeometry(3.2, 1.05, 10.2), black);
-  bar.position.set(-1.2, 9.05, 0);
+  for (const z of [-6.5, 6.5]) {
+    const mirror = new THREE.Mesh(new THREE.BoxGeometry(1.1, 0.55, 0.7), black);
+    mirror.position.set(2.6, 5.7, z);
+    g.add(mirror);
+  }
+  const bar = new THREE.Mesh(new THREE.BoxGeometry(2.2, 0.55, 7.6), black);
+  bar.position.set(-1.4, 8.15, 0);
   g.add(bar);
-  const redMat = new THREE.MeshStandardMaterial({ color: 0xff2438, emissive: 0xff2438, emissiveIntensity: 0.9, roughness: 0.35 });
-  const blueMat = new THREE.MeshStandardMaterial({ color: 0x3c78ff, emissive: 0x3c78ff, emissiveIntensity: 0.9, roughness: 0.35 });
-  const red = new THREE.Mesh(new THREE.BoxGeometry(2.2, 0.7, 4.2), redMat);
-  const blue = new THREE.Mesh(new THREE.BoxGeometry(2.2, 0.7, 4.2), blueMat);
-  red.position.set(-1.2, 9.45, -2.6);
-  blue.position.set(-1.2, 9.45, 2.6);
+  const redMat = new THREE.MeshStandardMaterial({ color: 0xff2438, emissive: 0xff2438, emissiveIntensity: 1.1, roughness: 0.3 });
+  const blueMat = new THREE.MeshStandardMaterial({ color: 0x3c78ff, emissive: 0x3c78ff, emissiveIntensity: 1.1, roughness: 0.3 });
+  const red = new THREE.Mesh(new THREE.BoxGeometry(1.5, 0.48, 3.1), redMat);
+  const blue = new THREE.Mesh(new THREE.BoxGeometry(1.5, 0.48, 3.1), blueMat);
+  red.position.set(-1.4, 8.45, -1.9);
+  blue.position.set(-1.4, 8.45, 1.9);
   g.add(red, blue);
   const siren = new THREE.PointLight(0xff2438, 3.2, 90, 2);
-  siren.position.set(-1.2, 11, 0);
+  siren.position.set(-1.4, 10.2, 0);
   g.add(siren);
   g.userData.red = redMat;
   g.userData.blue = blueMat;
   g.userData.siren = siren;
-  addWheels(g, 2.7, 2.15, [
-    { x: 8.6, z: 6.3, front: true },
-    { x: 8.6, z: -6.3, front: true },
-    { x: -8.8, z: 6.3, front: false },
-    { x: -8.8, z: -6.3, front: false },
-  ], 0xb7bcc4);
+  addWheels(g, 2.75, 2.05, [
+    { x: 8.4, z: 6.15, front: true },
+    { x: 8.4, z: -6.15, front: true },
+    { x: -8.7, z: 6.15, front: false },
+    { x: -8.7, z: -6.15, front: false },
+  ], 0xc5c9ce);
   return g;
 }
 
@@ -1307,10 +1674,12 @@ function makeVehicle(kind) {
 function ribbonGeometry(width) {
   const positions = [];
   for (let i = 0; i < route.length - 1; i++) {
-    const ax = route[i].c * GAP;
-    const az = route[i].r * GAP;
-    const bx = route[i + 1].c * GAP;
-    const bz = route[i + 1].r * GAP;
+    const a = at(route[i].c, route[i].r);
+    const b = at(route[i + 1].c, route[i + 1].r);
+    const ax = a.x;
+    const az = a.y;
+    const bx = b.x;
+    const bz = b.y;
     const dx = bx - ax;
     const dz = bz - az;
     const len = Math.hypot(dx, dz) || 1;
@@ -1441,6 +1810,7 @@ function syncHazards() {
   for (const spike of spikes) {
     const mesh = makeSpike(spike);
     mesh.position.set(spike.x, 0, spike.y);
+    if (typeof spike.angle === "number") mesh.rotation.y = -spike.angle;
     spike.mesh = mesh;
     hazardGroup.add(mesh);
   }
@@ -1481,9 +1851,12 @@ function updateCamera(dt, snap) {
   lastCamKey = key;
   let fov = 68;
   if (planning) {
-    desiredPos.set(WORLD / 2, 1800, WORLD / 2 + 2400);
-    desiredLook.set(WORLD / 2, 0, WORLD / 2 + 500);
-    fov = 42;
+    const cx = (city.minX + city.maxX) / 2;
+    const cz = (city.minY + city.maxY) / 2;
+    const size = Math.max(city.maxX - city.minX, city.maxY - city.minY, 1400);
+    desiredPos.set(cx, size * 1.12, cz + size * 1.28);
+    desiredLook.set(cx, 0, cz + size * 0.16);
+    fov = 40;
   } else {
     const c = Math.cos(car.heading);
     const s = Math.sin(car.heading);
@@ -1532,7 +1905,8 @@ function syncNodes() {
       const on = route.some((p) => p.c === c && p.r === r);
       const hot = hover && hover.c === c && hover.r === r;
       const bad = reject && reject.c === c && reject.r === r;
-      nodeDummy.position.set(c * GAP, 1.15, r * GAP);
+      const node = at(c, r);
+      nodeDummy.position.set(node.x, 1.15, node.y);
       nodeDummy.rotation.set(-Math.PI / 2, 0, 0);
       const s = hot ? 1.45 : on ? 1.15 : 0.72;
       nodeDummy.scale.set(s, s, s);
@@ -1658,22 +2032,20 @@ function boot3d() {
   scene.add(sunLight.target);
   scene.add(new THREE.HemisphereLight(0x9ec8ea, 0xc4b49a, 0.72));
 
-  const min = -ROAD / 2;
-  const span = WORLD + ROAD;
   const ground = new THREE.Mesh(
-    new THREE.PlaneGeometry(span + 8000, span + 8000),
-    new THREE.MeshStandardMaterial({ color: 0x8ea36a, roughness: 1, metalness: 0 })
+    new THREE.PlaneGeometry(MAP_SPAN + 6000, MAP_SPAN + 6000),
+    new THREE.MeshStandardMaterial({ color: 0x6eafc6, roughness: 0.85, metalness: 0.05 })
   );
   ground.rotation.x = -Math.PI / 2;
-  ground.position.set(WORLD / 2, -0.4, WORLD / 2);
+  ground.position.set(MAP_MIN + MAP_SPAN / 2, -0.45, MAP_MIN + MAP_SPAN / 2);
   ground.receiveShadow = true;
   scene.add(ground);
   const roads = new THREE.Mesh(
-    new THREE.PlaneGeometry(span, span),
+    new THREE.PlaneGeometry(MAP_SPAN, MAP_SPAN),
     new THREE.MeshStandardMaterial({ map: makeGroundTexture(), roughness: 0.94, metalness: 0.02 })
   );
   roads.rotation.x = -Math.PI / 2;
-  roads.position.set(min + span / 2, 0.02, min + span / 2);
+  roads.position.set(MAP_MIN + MAP_SPAN / 2, 0.02, MAP_MIN + MAP_SPAN / 2);
   roads.receiveShadow = true;
   scene.add(roads);
 
@@ -1745,19 +2117,38 @@ function boot3d() {
 
   const poleMat = new THREE.MeshStandardMaterial({ color: 0x6d737a, roughness: 0.55, metalness: 0.45 });
   const bulbMat = new THREE.MeshStandardMaterial({ color: 0xd7d4cc, roughness: 0.4, metalness: 0.1 });
-  for (let r = 0; r < ROWS; r += 2) {
-    for (let c = 0; c < COLS; c += 2) {
+  const treeMat = new THREE.MeshStandardMaterial({ color: 0x3f6b3a, roughness: 0.85 });
+  let lampN = 0;
+  for (const e of edges) {
+    const a = at(e.c, e.r);
+    const b = at(e.c2, e.r2);
+    const dx = b.x - a.x;
+    const dy = b.y - a.y;
+    const len = Math.hypot(dx, dy) || 1;
+    if (e.kind === "street" && lampN < 18 && ((e.c + e.r) % 3 === 0)) {
       const lamp = new THREE.Group();
-      const pole = new THREE.Mesh(new THREE.CylinderGeometry(0.45, 0.7, 22, 8), poleMat);
-      pole.position.y = 11;
+      const pole = new THREE.Mesh(new THREE.CylinderGeometry(0.4, 0.65, 16, 8), poleMat);
+      pole.position.y = 8;
       pole.castShadow = true;
-      const arm = new THREE.Mesh(new THREE.BoxGeometry(7, 0.45, 0.45), poleMat);
-      arm.position.set(3.4, 21.6, 0);
-      const bulb = new THREE.Mesh(new THREE.BoxGeometry(2.4, 0.55, 1.1), bulbMat);
-      bulb.position.set(6.4, 21.3, 0);
+      const arm = new THREE.Mesh(new THREE.BoxGeometry(5, 0.4, 0.4), poleMat);
+      arm.position.set(2.4, 15.6, 0);
+      const bulb = new THREE.Mesh(new THREE.BoxGeometry(1.8, 0.4, 0.8), bulbMat);
+      bulb.position.set(4.4, 15.3, 0);
       lamp.add(pole, arm, bulb);
-      lamp.position.set(c * GAP + ROAD / 2 + 6, 0, r * GAP + ROAD / 2 + 6);
+      const ox = (-dy / len) * 34;
+      const oy = (dx / len) * 34;
+      lamp.position.set((a.x + b.x) / 2 + ox, 0, (a.y + b.y) / 2 + oy);
+      lamp.rotation.y = -Math.atan2(dy, dx);
       scene.add(lamp);
+      lampN++;
+    }
+  }
+  for (const p of parks) {
+    for (let i = 0; i < 3; i++) {
+      const tree = new THREE.Mesh(new THREE.ConeGeometry(4.5 + i, 14 + i * 3, 7), treeMat);
+      tree.position.set(p.x + p.w * (0.3 + i * 0.22), 7 + i, p.y + p.h * (0.35 + (i % 2) * 0.2));
+      tree.castShadow = true;
+      scene.add(tree);
     }
   }
 
@@ -1772,13 +2163,14 @@ function boot3d() {
   );
   mouth.position.set(0, 6.4, 18);
   garage.add(shell, mouth);
-  garage.position.set(-240, 0, WORLD + 40);
+  const hideN = at(HIDE.c, HIDE.r);
+  garage.position.set(hideN.x - 90, 0, hideN.y + 70);
   scene.add(garage);
   hideLight = new THREE.PointLight(0xffe2b0, 0.35, 80, 2);
-  hideLight.position.set(0, 12, WORLD);
+  hideLight.position.set(hideN.x, 12, hideN.y);
   scene.add(hideLight);
   const hideLabel = makeLabel("HIDEOUT", "#ffb020");
-  hideLabel.position.set(0, 56, WORLD);
+  hideLabel.position.set(hideN.x, 56, hideN.y);
   hideLabel.scale.set(48, 10, 1);
   scene.add(hideLabel);
   cityLabels.push(hideLabel);
@@ -1787,7 +2179,7 @@ function boot3d() {
     new THREE.MeshBasicMaterial({ color: 0xffb020, side: THREE.DoubleSide, transparent: true, opacity: 0.85 })
   );
   hideRing.rotation.x = -Math.PI / 2;
-  hideRing.position.set(0, 0.4, WORLD);
+  hideRing.position.set(hideN.x, 0.4, hideN.y);
   scene.add(hideRing);
 
   const runway = new THREE.Mesh(
@@ -1795,7 +2187,8 @@ function boot3d() {
     new THREE.MeshStandardMaterial({ color: 0x6a6e74, roughness: 0.92 })
   );
   runway.rotation.x = -Math.PI / 2;
-  runway.position.set(WORLD, 0.05, -210);
+  const airN = at(AIR.c, AIR.r);
+  runway.position.set(airN.x + 40, 0.05, airN.y - 180);
   runway.receiveShadow = true;
   scene.add(runway);
   for (let i = 0; i < 8; i++) {
@@ -1803,7 +2196,7 @@ function boot3d() {
       new THREE.BoxGeometry(8, 0.3, 28),
       new THREE.MeshBasicMaterial({ color: 0xf4f7fb })
     );
-    mark.position.set(WORLD, 0.3, -40 - i * 48);
+    mark.position.set(airN.x + 40, 0.3, airN.y - 20 - i * 42);
     scene.add(mark);
   }
   const plane = new THREE.Group();
@@ -1815,20 +2208,20 @@ function boot3d() {
   const tail = new THREE.Mesh(new THREE.BoxGeometry(12, 14, 1.4), pMat);
   tail.position.set(-32, 20, 0);
   plane.add(fus, wing, tail);
-  plane.position.set(WORLD + 8, 0, -360);
+  plane.position.set(airN.x + 50, 0, airN.y - 280);
   plane.rotation.y = 0.15;
   scene.add(plane);
   beacon = new THREE.Mesh(
     new THREE.SphereGeometry(4, 16, 12),
     new THREE.MeshStandardMaterial({ color: 0x14300c, emissive: 0xb6ff5c, emissiveIntensity: 1 })
   );
-  beacon.position.set(WORLD, 18, 0);
+  beacon.position.set(airN.x, 18, airN.y);
   scene.add(beacon);
   beaconLight = new THREE.PointLight(0xb6ff5c, 1.6, 120, 2);
   beaconLight.position.copy(beacon.position);
   scene.add(beaconLight);
   const airLabel = makeLabel("AIRPORT", "#d8ff9a");
-  airLabel.position.set(WORLD, 64, 0);
+  airLabel.position.set(airN.x, 64, airN.y);
   airLabel.scale.set(48, 10, 1);
   scene.add(airLabel);
   cityLabels.push(airLabel);
@@ -1837,7 +2230,7 @@ function boot3d() {
     new THREE.MeshBasicMaterial({ color: 0xd8ff9a, side: THREE.DoubleSide, transparent: true, opacity: 0.9 })
   );
   airRing.rotation.x = -Math.PI / 2;
-  airRing.position.set(WORLD, 0.45, 0);
+  airRing.position.set(airN.x, 0.45, airN.y);
   scene.add(airRing);
 
   routeGroup = new THREE.Group();
@@ -1886,37 +2279,35 @@ function drawRadar(L) {
   const x = L.radarX;
   const y = L.radarY;
   const r = L.radarR;
-  const span = WORLD;
-  const scale = (r - 10) / ((span * Math.SQRT2) / 2);
-  const mapPoint = (wx, wy) => ({ x: x + (wx - span / 2) * scale, y: y + (wy - span / 2) * scale });
+  const rcx = (city.minX + city.maxX) / 2;
+  const rcy = (city.minY + city.maxY) / 2;
+  const reach = Math.max(city.maxX - rcx, rcx - city.minX, city.maxY - rcy, rcy - city.minY) * 1.35;
+  const scale = (r - 10) / reach;
+  const mapPoint = (wx, wy) => ({ x: x + (wx - rcx) * scale, y: y + (wy - rcy) * scale });
   ctx.save();
   ctx.beginPath();
   ctx.arc(x, y, r, 0, Math.PI * 2);
   ctx.clip();
   ctx.fillStyle = "rgba(7, 16, 24, 0.82)";
   ctx.fillRect(x - r, y - r, r * 2, r * 2);
-  ctx.strokeStyle = "rgba(170, 200, 220, 0.35)";
-  ctx.lineWidth = 1;
-  ctx.beginPath();
-  for (let i = 0; i < ROWS; i++) {
-    const a = mapPoint(0, i * GAP);
-    const b = mapPoint(WORLD, i * GAP);
+  ctx.lineCap = "round";
+  for (const e of edges) {
+    const a = mapPoint(at(e.c, e.r).x, at(e.c, e.r).y);
+    const b = mapPoint(at(e.c2, e.r2).x, at(e.c2, e.r2).y);
+    ctx.beginPath();
     ctx.moveTo(a.x, a.y);
     ctx.lineTo(b.x, b.y);
+    ctx.strokeStyle = e.kind === "highway" ? "rgba(230, 236, 244, 0.85)" : "rgba(170, 200, 220, 0.45)";
+    ctx.lineWidth = e.kind === "highway" ? 2.4 : 1;
+    ctx.stroke();
   }
-  for (let i = 0; i < COLS; i++) {
-    const a = mapPoint(i * GAP, 0);
-    const b = mapPoint(i * GAP, WORLD);
-    ctx.moveTo(a.x, a.y);
-    ctx.lineTo(b.x, b.y);
-  }
-  ctx.stroke();
   if (route.length > 1) {
     ctx.beginPath();
-    const p0 = mapPoint(route[0].c * GAP, route[0].r * GAP);
+    const p0 = mapPoint(at(route[0].c, route[0].r).x, at(route[0].c, route[0].r).y);
     ctx.moveTo(p0.x, p0.y);
     for (let i = 1; i < route.length; i++) {
-      const p = mapPoint(route[i].c * GAP, route[i].r * GAP);
+      const n = at(route[i].c, route[i].r);
+      const p = mapPoint(n.x, n.y);
       ctx.lineTo(p.x, p.y);
     }
     ctx.strokeStyle = "#67ffe8";
@@ -1928,10 +2319,10 @@ function drawRadar(L) {
     ctx.fillStyle = "#ff8a2a";
     ctx.fillRect(p.x - 1.6, p.y - 1.6, 3.2, 3.2);
   }
-  const hide = mapPoint(0, WORLD);
+  const hide = mapPoint(at(HIDE.c, HIDE.r).x, at(HIDE.c, HIDE.r).y);
   ctx.fillStyle = "#ffb020";
   ctx.fillRect(hide.x - 2, hide.y - 2, 4, 4);
-  const air = mapPoint(WORLD, 0);
+  const air = mapPoint(at(AIR.c, AIR.r).x, at(AIR.c, AIR.r).y);
   ctx.save();
   ctx.translate(air.x, air.y);
   ctx.rotate(Math.PI / 4);
@@ -2091,7 +2482,8 @@ function drawHealth(L) {
 }
 
 function drawObjective() {
-  const meters = Math.round(Math.hypot(car.x - AIR.c * GAP, car.y - AIR.r * GAP) * 1.6);
+  const airNow = at(AIR.c, AIR.r);
+  const meters = Math.round(Math.hypot(car.x - airNow.x, car.y - airNow.y) * 1.6);
   ctx.textAlign = "center";
   ctx.textBaseline = "top";
   ctx.font = "700 13px Inter, sans-serif";
@@ -2152,7 +2544,7 @@ function drawPlanningChrome(L) {
     ctx.fillStyle = "#b7c3d4";
     for (const line of [
       "Click intersections from the hideout.",
-      "A straight click fills the run.",
+      "A straight click follows the street.",
       "Click a node to rewind.",
       "Barricades and spikes are live.",
     ]) {
@@ -2270,6 +2662,7 @@ function frame(t) {
   renderFrame(dt, false);
 }
 
+buildMap();
 buildCity();
 buildHazards(runSeed);
 try {
@@ -2310,8 +2703,46 @@ window.__BLACKOUT = {
     };
   },
   extend(c, r) { return extendRoute(c, r); },
+  link() {
+    const start = route[route.length - 1];
+    const seen = new Set(route.map((p) => p.c + "," + p.r));
+    const prev = new Map();
+    const q = [start];
+    let found = null;
+    while (q.length) {
+      const n = q.shift();
+      if (n.c === AIR.c && n.r === AIR.r) { found = n; break; }
+      for (const next of linksOf(n.c, n.r)) {
+        const k = next.c + "," + next.r;
+        if (seen.has(k)) continue;
+        seen.add(k);
+        prev.set(k, n);
+        q.push(next);
+      }
+    }
+    if (!found) return false;
+    const path = [];
+    let cur = found;
+    while (!(cur.c === start.c && cur.r === start.r)) {
+      path.push(cur);
+      cur = prev.get(cur.c + "," + cur.r);
+    }
+    path.reverse();
+    for (const p of path) route.push(p);
+    routeDirty = true;
+    return routeComplete();
+  },
   start() { tryStart(); },
   replan() { toPlanning(); },
+  goto(c, r, heading) {
+    const n = at(c, r);
+    car.x = n.x;
+    car.y = n.y;
+    if (typeof heading === "number") car.heading = heading;
+    car.vx = 0;
+    car.vy = 0;
+    car.forward = 0;
+  },
   place(x, y, heading) {
     car.x = x;
     car.y = y;
