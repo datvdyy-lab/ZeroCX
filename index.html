@@ -1,0 +1,63 @@
+<!DOCTYPE html>
+<html lang="en">
+  <head>
+    <meta charset="UTF-8" />
+    <meta name="viewport" content="width=device-width, initial-scale=1" />
+    <title>Verano Bay</title>
+    <link rel="icon" href="data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 16 16'%3E%3Crect width='16' height='16' fill='%23e07a5f'/%3E%3C/svg%3E" />
+  </head>
+  <body>
+    <div id="app">
+      <canvas id="view"></canvas>
+      <div id="fade"></div>
+      <header id="top">
+        <p id="district">Verano Bay</p>
+        <p id="place"></p>
+      </header>
+      <p id="clock">Late day</p>
+      <p id="prompt"></p>
+      <div id="speed-wrap" class="hidden">
+        <strong id="speed">0</strong>
+        <span>km/h</span>
+      </div>
+      <canvas id="minimap" width="168" height="168"></canvas>
+      <section id="load">
+        <canvas id="load-map" width="520" height="640"></canvas>
+        <div class="load-copy">
+          <p class="eyebrow">Original coast</p>
+          <h1>Verano Bay</h1>
+          <p id="load-stat">Drawing the coast…</p>
+          <p id="boot-error"></p>
+          <ul>
+            <li>Click, then look</li>
+            <li>WASD walk · Shift run · Space jump</li>
+            <li>E enter a door · F drive</li>
+            <li>M map, click to travel · N night · H help</li>
+          </ul>
+          <button id="enter" type="button">Enter the city</button>
+        </div>
+      </section>
+      <section id="map-screen" class="hidden">
+        <div class="sheet">
+          <h2 id="map-title">Verano Bay</h2>
+          <p>Click land to travel there. Esc closes the map.</p>
+          <canvas id="world-map" width="520" height="640"></canvas>
+        </div>
+      </section>
+      <section id="help" class="hidden">
+        <div class="sheet">
+          <h2>Getting around</h2>
+          <p>Walk up to any door and press E. Towers have elevators. Press F beside a car to drive, including the pale sports car you start next to. The map is a whole coastline, so use M when you want another district.</p>
+          <button type="button" id="close-help">Close</button>
+        </div>
+      </section>
+      <section id="elevator" class="hidden">
+        <div class="sheet">
+          <h2>Elevator</h2>
+          <div id="floors"></div>
+        </div>
+      </section>
+    </div>
+    <script type="module" src="/src/main.js"></script>
+  </body>
+</html>
