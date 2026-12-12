@@ -9,8 +9,8 @@ import { pose, pointOnPath, shapesAt } from './course.js';
 import { createRoadster } from './roadster.js';
 
 const SKY = {
-  'day-tropic': { turb: 3.2, ray: 0.7, mie: 0.004, elev: 48, az: 145, fog: 0x9ec4de, near: 70, far: 560, exp: 0.72, sky: 0x8ec4e4, ground: 0x5d7358 },
-  'day-haze': { turb: 6, ray: 0.85, mie: 0.008, elev: 36, az: 200, fog: 0xd2c09a, near: 40, far: 420, exp: 0.74, sky: 0xe6c99a, ground: 0x8a704c },
+  'day-tropic': { turb: 2.4, ray: 1.15, mie: 0.003, elev: 58, az: 160, fog: 0xb7d9f2, near: 140, far: 980, exp: 0.82, sky: 0x7ec8f0, ground: 0x3d7a55 },
+  'day-haze': { turb: 5.2, ray: 1.05, mie: 0.006, elev: 42, az: 210, fog: 0xe7d2a4, near: 90, far: 860, exp: 0.8, sky: 0xf0c48a, ground: 0x8a6840 },
   golden: { turb: 3.4, ray: 0.9, mie: 0.006, elev: 9, az: 250, fog: 0xe0a878, near: 36, far: 480, exp: 0.7, sky: 0xf0a868, ground: 0x6a5344 },
   overcast: { turb: 12, ray: 0.35, mie: 0.02, elev: 48, az: 180, fog: 0xb7bcc6, near: 28, far: 260, exp: 0.9, sky: 0xc5ccd4, ground: 0x6d747c },
   night: { off: true, fog: 0x070b14, near: 28, far: 340, exp: 0.58, sky: 0x1a2744, ground: 0x090b10, bg: 0x05070e },
@@ -185,7 +185,7 @@ export function createWorld(renderer) {
       hemi.intensity = 0.7;
       sun.intensity = 3.2;
       sun.color.set(0xfff5e8);
-      bloom.strength = 0.08;
+      bloom.strength = 0.1;
     }
     renderer.toneMappingExposure = preset.exp;
   }
@@ -409,7 +409,7 @@ export function createWorld(renderer) {
     if (ground === 'water' || level.dress?.includes('water') || level.dress?.includes('water-edge')) {
       const water = new THREE.Mesh(
         new THREE.PlaneGeometry(1800, 1800),
-        new THREE.MeshPhysicalMaterial({ color: 0x0e6a78, metalness: 0.65, roughness: 0.12, transparent: true, opacity: 0.92 }),
+        new THREE.MeshStandardMaterial({ color: 0x148ea4, metalness: 0.35, roughness: 0.42 }),
       );
       water.rotation.x = -Math.PI / 2;
       water.position.y = 0.02;
@@ -463,20 +463,181 @@ export function createWorld(renderer) {
       course.add(slab);
     }
 
-    const tags = new Set(level.dress || []);
-    if (tags.has('terminal') || tags.has('jetbridge')) terminalRow(-edge, end, night);
-    if (tags.has('terminal') || tags.has('jetbridge')) terminalRow(edge, end, night);
-    if (tags.has('tower')) course.add(controlTower(edge + 8, end * 0.68));
-    if (tags.has('jewel-far')) course.add(jewelFar(edge + 24, end * 0.82));
-    if (tags.has('skyline') || tags.has('marina')) skyline(edge, end, night, tags.has('marina'));
-    if (tags.has('khalifa')) course.add(khalifa(-edge - 18, end * 0.45));
-    if (tags.has('sail')) course.add(sail(edge + 18, end * 0.58));
-    if (tags.has('palm') || tags.has('palm-far')) course.add(palm(edge + 10, end * 0.5));
-    if (tags.has('wheel-side')) course.add(decorWheel(edge + 14, 16, end * 0.72));
-    if (tags.has('hangar')) course.add(hangar(-edge + 4, end * 0.25));
-    if (tags.has('canopy')) canopyRow(end);
-    if (tags.has('atlantis')) course.add(archMonument(0, end - 30));
-    if (tags.has('frame-side')) course.add(miniFrame(edge + 6, end * 0.3));
+    if (level.region === 'dubai') dubaiVista(end, night);
+    else changiVista(end, night);
+  }
+
+  function changiVista(end) {
+    const sea = new THREE.Mesh(
+      new THREE.PlaneGeometry(2200, 2200),
+      new THREE.MeshPhysicalMaterial({ color: 0x1a7eb8, metalness: 0.55, roughness: 0.18 }),
+    );
+    sea.rotation.x = -Math.PI / 2;
+    sea.position.set(0, -0.35, end * 0.4);
+    course.add(sea);
+    const verge = new THREE.Mesh(new THREE.PlaneGeometry(70, end + 80), makeMat(0x2f8a4e, { roughness: 0.9 }));
+    verge.rotation.x = -Math.PI / 2;
+    verge.position.set(-58, 0.03, end * 0.45);
+    course.add(verge);
+    course.add(jewelChangi(-46, Math.min(90, end * 0.28)));
+    course.add(controlTower(52, Math.min(160, end * 0.48)));
+    const terminal = new THREE.Mesh(
+      new THREE.BoxGeometry(28, 14, Math.min(end, 420)),
+      new THREE.MeshStandardMaterial({ color: 0xf3efe6, roughness: 0.5, metalness: 0.08, map: windowsDay }),
+    );
+    terminal.position.set(62, 7, Math.min(end, 420) * 0.45);
+    terminal.castShadow = true;
+    course.add(terminal);
+    const roof = new THREE.Mesh(new THREE.BoxGeometry(34, 1.4, Math.min(end, 420)), makeMat(0xe7dfd2, { roughness: 0.55 }));
+    roof.position.set(62, 15, terminal.position.z);
+    course.add(roof);
+    for (let i = 0; i < 6; i++) {
+      const bridge = new THREE.Mesh(new THREE.BoxGeometry(16, 2.2, 4), makeMat(0xd5d0c6));
+      bridge.position.set(46, 6, 40 + i * 36);
+      course.add(bridge);
+    }
+  }
+
+  function jewelChangi(x, z) {
+    const g = new THREE.Group();
+    const glass = new THREE.MeshPhysicalMaterial({
+      color: 0xd8f3fb, metalness: 0.05, roughness: 0.04, transmission: 0.72, thickness: 1.2, transparent: true, opacity: 0.78,
+    });
+    const ring = new THREE.Mesh(new THREE.TorusGeometry(26, 4.2, 16, 48), glass);
+    ring.rotation.y = Math.PI / 2;
+    ring.position.y = 30;
+    g.add(ring);
+    const dome = new THREE.Mesh(new THREE.SphereGeometry(16, 24, 16, 0, Math.PI * 2, 0, Math.PI / 2), glass);
+    dome.position.y = 18;
+    g.add(dome);
+    const fall = new THREE.Mesh(
+      new THREE.CylinderGeometry(1.6, 3.4, 28, 16, 1, true),
+      new THREE.MeshBasicMaterial({ color: 0xeaf8ff, transparent: true, opacity: 0.45, side: THREE.DoubleSide, depthWrite: false }),
+    );
+    fall.position.y = 16;
+    g.add(fall);
+    const bowl = new THREE.Mesh(new THREE.CylinderGeometry(8, 8, 0.6, 20), new THREE.MeshPhysicalMaterial({ color: 0x7fd4ea, metalness: 0.4, roughness: 0.1, transparent: true, opacity: 0.85 }));
+    bowl.position.y = 1.2;
+    g.add(bowl);
+    g.position.set(x, 0, z);
+    return g;
+  }
+
+  function dubaiVista(end, night) {
+    const gulf = new THREE.Mesh(
+      new THREE.PlaneGeometry(2400, 2400),
+      new THREE.MeshStandardMaterial({ color: night ? 0x0c3a4a : 0x1598ae, metalness: 0.25, roughness: 0.45 }),
+    );
+    gulf.rotation.x = -Math.PI / 2;
+    gulf.position.set(40, -0.2, end * 0.35);
+    course.add(gulf);
+    const sand = new THREE.Mesh(new THREE.PlaneGeometry(900, end + 200), makeMat(0xd7b27a, { roughness: 0.95 }));
+    sand.rotation.x = -Math.PI / 2;
+    sand.position.set(-80, 0.02, end * 0.4);
+    course.add(sand);
+    course.add(khalifa(-70, Math.max(140, end * 0.55)));
+    course.add(sail(90, Math.max(160, end * 0.4)));
+    course.add(palmIsland(110, Math.max(200, end * 0.25)));
+    course.add(dubaiFrame(-62, Math.max(120, end * 0.22)));
+    course.add(ainDubai(84, Math.max(240, end * 0.7)));
+    course.add(museumFuture(-78, Math.max(280, end * 0.8)));
+    const win = night ? windowsNight : windowsDay;
+    const mat = new THREE.MeshStandardMaterial({
+      color: 0xd5dbe4, roughness: 0.35, metalness: 0.45, map: win,
+      emissive: night ? 0x6a4a22 : 0x000000, emissiveMap: night ? win : null, emissiveIntensity: night ? 0.8 : 0,
+    });
+    for (let i = 0; i < 10; i++) {
+      const h = 36 + ((i * 47) % 70);
+      const tower = new THREE.Mesh(new THREE.BoxGeometry(8 + (i % 3) * 2, h, 8), mat);
+      tower.position.set((i % 2 ? 1 : -1) * (88 + (i % 4) * 6), h / 2, 30 + i * Math.min(40, end / 12));
+      tower.castShadow = true;
+      course.add(tower);
+    }
+  }
+
+  function palmIsland(x, z) {
+    const g = new THREE.Group();
+    const sandMat = makeMat(0xe6d2a4, { roughness: 0.92 });
+    const green = makeMat(0x2f8f4a, { roughness: 0.85 });
+    const trunk = new THREE.Mesh(new THREE.BoxGeometry(10, 0.8, 46), sandMat);
+    trunk.position.set(0, 0.5, -8);
+    g.add(trunk);
+    const crown = new THREE.Mesh(new THREE.TorusGeometry(22, 5, 8, 28, Math.PI * 1.15), sandMat);
+    crown.rotation.x = Math.PI / 2;
+    crown.position.set(0, 0.6, 16);
+    g.add(crown);
+    for (let i = 0; i < 8; i++) {
+      const a = -0.9 + (i / 7) * 1.8;
+      const frond = new THREE.Mesh(new THREE.BoxGeometry(26, 0.5, 4), sandMat);
+      frond.position.set(Math.sin(a) * 16, 0.55, 16 + Math.cos(a) * 10);
+      frond.rotation.y = a;
+      g.add(frond);
+      const trees = new THREE.Mesh(new THREE.BoxGeometry(22, 1.2, 2.2), green);
+      trees.position.copy(frond.position);
+      trees.position.y = 1.3;
+      trees.rotation.y = a;
+      g.add(trees);
+    }
+    g.position.set(x, 0, z);
+    return g;
+  }
+
+  function dubaiFrame(x, z) {
+    const g = new THREE.Group();
+    const gold = makeMat(0xd4b46a, { metalness: 0.88, roughness: 0.22, emissive: 0x4a3410, emissiveIntensity: 0.25 });
+    for (const side of [-1, 1]) {
+      const leg = new THREE.Mesh(new THREE.BoxGeometry(3.2, 52, 3.2), gold);
+      leg.position.set(side * 14, 26, 0);
+      leg.castShadow = true;
+      g.add(leg);
+    }
+    const beam = new THREE.Mesh(new THREE.BoxGeometry(31, 3.2, 3.2), gold);
+    beam.position.y = 52;
+    g.add(beam);
+    g.position.set(x, 0, z);
+    return g;
+  }
+
+  function ainDubai(x, z) {
+    const g = new THREE.Group();
+    const white = makeMat(0xf7f4ee, { metalness: 0.35, roughness: 0.3 });
+    const rim = new THREE.Mesh(new THREE.TorusGeometry(22, 0.7, 10, 48), white);
+    rim.position.y = 28;
+    g.add(rim);
+    for (let i = 0; i < 12; i++) {
+      const a = (i / 12) * Math.PI * 2;
+      const spoke = new THREE.Mesh(new THREE.BoxGeometry(0.25, 22, 0.25), white);
+      spoke.position.set(Math.cos(a) * 11, 28 + Math.sin(a) * 11, 0);
+      spoke.rotation.z = a;
+      g.add(spoke);
+    }
+    const hub = new THREE.Mesh(new THREE.SphereGeometry(2.2, 12, 12), white);
+    hub.position.y = 28;
+    const leg = new THREE.Mesh(new THREE.BoxGeometry(1.2, 28, 1.2), white);
+    leg.position.y = 14;
+    g.add(hub, leg);
+    g.rotation.y = Math.PI / 2;
+    g.position.set(x, 0, z);
+    return g;
+  }
+
+  function museumFuture(x, z) {
+    const g = new THREE.Group();
+    const shell = new THREE.Mesh(
+      new THREE.TorusGeometry(16, 5.5, 16, 40),
+      new THREE.MeshStandardMaterial({ color: 0xd5d8de, metalness: 0.72, roughness: 0.22 }),
+    );
+    shell.position.y = 18;
+    const band = new THREE.Mesh(
+      new THREE.TorusGeometry(16, 2.2, 8, 40),
+      new THREE.MeshStandardMaterial({ color: 0x101820, metalness: 0.4, roughness: 0.15, emissive: 0x123044, emissiveIntensity: 0.35 }),
+    );
+    band.position.y = 18;
+    shell.rotation.y = Math.PI / 2;
+    band.rotation.y = Math.PI / 2;
+    g.add(shell, band);
+    g.position.set(x, 0, z);
+    return g;
   }
 
   function terminalRow(x, end, night) {
@@ -595,6 +756,7 @@ export function createWorld(renderer) {
     const pad = new THREE.Mesh(new THREE.CylinderGeometry(6, 6, 0.4, 16), makeMat(0xd0cbc2));
     pad.position.set(4, 2, 18);
     g.add(pad);
+    g.rotation.y = Math.PI / 2;
     g.position.set(x, 0, z);
     return g;
   }
@@ -732,14 +894,14 @@ export function createWorld(renderer) {
     forward.set(Math.sin(state.yaw) * cp, Math.sin(state.pitch), Math.cos(state.yaw) * cp);
     if (mode === 'menu') {
       const t = frame.time || 0;
-      car.root.position.set(3.1, 1.7 + Math.sin(t * 1.2) * 0.06, 9);
-      car.root.rotation.set(0.05, -0.62, 0);
+      car.root.position.set(4.4, 1.55 + Math.sin(t * 1.2) * 0.05, 24);
+      car.root.rotation.set(0.06, 0.85, 0);
       car.bank.rotation.z = Math.sin(t * 0.5) * 0.03;
-      camWant.set(7.6, 2.35, 14.2);
-      look.set(2.5, 1.45, 8.6);
+      camWant.set(-1.5, 3.1, 14);
+      look.set(12, 10, 60);
     } else {
-      camWant.copy(car.root.position).addScaledVector(forward, -8.5);
-      camWant.y += 2.45;
+      camWant.copy(car.root.position).addScaledVector(forward, -11.5);
+      camWant.y += 3.3;
       camWant.y = Math.max(camWant.y, (levelRef?.floor || 0) + 1.4);
       look.copy(car.root.position).addScaledVector(forward, 7);
       if (crash) {
