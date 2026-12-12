@@ -1,0 +1,68 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover" />
+  <title>Roadster — Flight Test</title>
+  <link rel="preconnect" href="https://fonts.googleapis.com" />
+  <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin />
+  <link href="https://fonts.googleapis.com/css2?family=Outfit:wght@380;500;600&family=Syne:wght@700;800&display=swap" rel="stylesheet" />
+  <link rel="stylesheet" href="./src/style.css" />
+</head>
+<body>
+  <canvas id="view"></canvas>
+  <div id="vignette"></div>
+  <div id="fade"></div>
+
+  <div id="menu"></div>
+
+  <div id="hud" hidden>
+    <header class="hud-top">
+      <div>
+        <p class="kicker" id="eyebrow">Changi</p>
+        <h2 id="levelName">Departure Roll</h2>
+      </div>
+      <p class="timer" id="timer">0:00.0</p>
+      <p class="rings" id="ringCount">0/5</p>
+    </header>
+    <p id="banner"></p>
+    <div class="hud-bottom">
+      <div class="tapes">
+        <span>SPD <b id="spd">0</b></span>
+        <span>ALT <b id="alt">0</b></span>
+      </div>
+      <div class="thrust" id="thrust">
+        <div class="cell" id="ind-lift"><b>Lift</b><small>Space</small></div>
+        <div class="thrust-row">
+          <div class="cell" id="ind-left"><b>Left</b><small>A</small></div>
+          <div class="cell core" id="ind-rear"><b>Rear</b><small>W</small></div>
+          <div class="cell" id="ind-right"><b>Right</b><small>D</small></div>
+        </div>
+      </div>
+      <div class="track-wrap">
+        <div class="track"><i id="progress"></i></div>
+        <button type="button" id="pauseBtn">Pause</button>
+      </div>
+    </div>
+    <ul id="hints"></ul>
+  </div>
+
+  <div id="touch">
+    <div class="pad left">
+      <button type="button" data-k="yawL">Yaw L</button>
+      <button type="button" data-k="left">Left</button>
+      <button type="button" data-k="right">Right</button>
+      <button type="button" data-k="yawR">Yaw R</button>
+    </div>
+    <div class="pad right">
+      <button type="button" data-k="pitchUp">Nose up</button>
+      <button type="button" data-k="lift">Lift</button>
+      <button type="button" data-k="rear">Rear</button>
+      <button type="button" data-k="sink">Sink</button>
+    </div>
+  </div>
+
+  <div id="dialog" hidden></div>
+  <script type="module" src="./src/main.js"></script>
+</body>
+</html>
